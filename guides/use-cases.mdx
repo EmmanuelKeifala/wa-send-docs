@@ -1,144 +1,127 @@
 ---
 title: "Use Cases"
-description: "Integration patterns for registration, password reset, and two-factor authentication with wa-send."
+description: "Production patterns for OTPs, login alerts, and transactional WhatsApp notifications."
 ---
 
 # Use Cases
 
-Integration patterns for the most common transactional WhatsApp flows.
+wa-send is optimized for high-trust transactional flows where the product needs quick acceptance, retry safety, and later delivery visibility.
 
-## On this page
+## Signup OTP
 
-- user registration
-- password reset
-- two-factor authentication
-- implementation notes
-
-## User registration
-
-Use WhatsApp to deliver signup or email-verification codes immediately after account creation.
-
-### Using templates (Recommended)
-
-1. Create a reusable verification template with `POST /api/templates`.
-2. Generate the code in your application.
-3. Send the message with `POST /api/messages` using `templateId` and `templateArgs`.
-
-Example template body:
-
-```text
-Welcome to wa-send. Your verification code is {{otp}}. It expires in {{expires}} minutes. Do not share this code.
-```
-
-Example send request:
+Use `otp_code` with an idempotency key scoped to the signup challenge.
 
 ```json
 {
-  "to": "+23276123456",
-  "templateId": "template-verification-id",
+  "phone": "15551234567",
+  "message": "Your code is 483920",
+  "templateId": "otp_code",
   "templateArgs": {
-    "otp": "483920",
-    "expires": "5"
+    "code": "483920"
   }
 }
 ```
 
-### Direct messages (No templates)
-
-Use direct messages if you are still iterating quickly and do not want to manage templates yet.
-
-```json
-{
-  "to": "+23276123456",
-  "message": "Welcome to wa-send. Your verification code is 483920. It expires in 5 minutes. Do not share this code."
-}
-```
-
-## Password reset
-
-Password reset flows should be short, explicit, and time-bound.
-
-### Using templates (Recommended)
-
-Example template body:
+Recommended `Idempotency-Key`:
 
 ```text
-Your password reset code is {{otp}}. It expires in {{expires}} minutes. If you did not request this, ignore this message.
+signup:user_123:challenge_456
 ```
 
-Example send request:
+## Login or 2FA code
+
+Login flows usually retry when users tap "resend" or when a backend worker is uncertain whether a request succeeded. Always use the same idempotency key for the same challenge and a new key for a new code.
 
 ```json
 {
-  "to": "+23276123456",
-  "templateId": "template-password-reset-id",
+  "phone": "15551234567",
+  "message": "Your login code is 604118",
+  "templateId": "otp_code",
   "templateArgs": {
-    "otp": "271551",
-    "expires": "10"
+    "code": "604118"
   }
 }
 ```
 
-### Direct messages (No templates)
+## Login alert
+
+Use `login_alert` when you need to notify a user about suspicious or noteworthy account activity.
 
 ```json
 {
-  "to": "+23276123456",
-  "message": "Your password reset code is 271551. It expires in 10 minutes. If you did not request this, ignore this message."
-}
-```
-
-## Two-factor authentication
-
-2FA flows usually benefit from a single default template so every product surface sends the same wording.
-
-### Recommended pattern
-
-1. Create a dedicated 2FA template.
-2. Mark it as default with `PUT /api/templates/{id}/set-default` if that fits your account workflow.
-3. Pass only the current code and expiry at send time.
-
-Example template body:
-
-```text
-Your security code is {{otp}}. It expires in {{expires}} minutes. Never share this code with anyone.
-```
-
-Example send request:
-
-```json
-{
-  "to": "+23276123456",
-  "templateId": "template-2fa-id",
+  "phone": "15551234567",
+  "message": "New login detected from Chrome on Linux",
+  "templateId": "login_alert",
   "templateArgs": {
-    "otp": "604118",
-    "expires": "5"
+    "summary": "New login detected from Chrome on Linux"
   }
 }
 ```
+
+## Plain notification
+
+Use `plain_notification` for concise transactional events.
+
+```json
+{
+  "phone": "15551234567",
+  "message": "Your delivery is ready for pickup",
+  "templateId": "plain_notification",
+  "idempotencyKey": "delivery:ord_48291:ready"
+}
+```
+
+## Queue-first delivery
+
+If your product already emits jobs, publish JSON payloads to SQS or Pub/Sub. The consumers use the same send model as the HTTP API.
+
+```json
+{
+  "phone": "15551234567",
+  "message": "Your order 48291 is out for delivery",
+  "templateId": "plain_notification",
+  "idempotencyKey": "order:48291:out-for-delivery"
+}
+```
+
+Queue-first delivery is a good fit for:
+
+- order events
+- payment confirmations
+- batch notifications
+- background retry workflows
+- fan-out from an event bus
+
+## Support lookup
+
+When a user says they did not receive a message, support can query by phone:
+
+```bash
+curl 'https://api.wa-send.dev/messages?phone=+15551234567&limit=10' \
+  -H "X-Signature: <signature-of-empty-body>"
+```
+
+Then inspect:
+
+| Field | What to check |
+| --- | --- |
+| `status` | Whether Meta accepted, delivered, read, or failed the message. |
+| `meta_id` | Whether the send reached Meta and can be correlated with Meta logs. |
+| `error_code` | Whether the failure was validation, throttling, or Meta-side. |
+| `updated_at` | Whether webhooks are arriving after send acceptance. |
 
 ## Implementation notes
 
-### Error handling
+- Generate OTPs outside wa-send and pass them as template arguments.
+- Use one idempotency key per logical product action.
+- Do not reuse an idempotency key after generating a new OTP.
+- Keep messages short enough for the target Meta template.
+- Treat `message_id` as Meta's ID, not the internal SQLite ID.
+- Use `GET /messages` when you need persisted internal IDs and delivery state.
 
-| Status | Meaning | What to do |
-| --- | --- | --- |
-| `400` | Request body failed validation | Fix the payload before retrying |
-| `401` | API key or bearer token is missing or invalid | Refresh credentials and retry |
-| `404` | Template was not found for the authenticated account | Verify the template ID and ownership |
-| `500` | Internal backend or queue issue | Retry only if your workflow treats the operation as transient |
+## Read next
 
-### Best practices
-
-- include an expiry window in every OTP-style message
-- tell users not to share the code
-- prefer templates for repeated product flows
-- use `test` keys during development and `live` keys only in production
-- treat `202 Accepted` as queued, not final delivery confirmation
-
-## Next steps
-
-- follow the [Quickstart](./quickstart)
-- review [Authentication](./authentication)
-- implement requests from [Messaging](./messages)
-- inspect field-level schemas in the [API Reference](../api-reference)
+- [Quickstart](/guides/quickstart)
+- [Messaging](/guides/messages)
+- [Authentication](/guides/authentication)
+- [API Reference](/api-reference)

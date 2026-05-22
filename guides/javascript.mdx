@@ -1,121 +1,106 @@
 ---
 title: "JavaScript"
-description: "Integrate wa-send from Node.js or modern JavaScript runtimes."
+description: "Send signed wa-send requests from Node.js using fetch and HMAC-SHA256."
 ---
 
-This guide shows how to call wa-send from Node.js or any JavaScript runtime with `fetch` support.
+This guide shows how to call protected wa-send routes from Node.js.
 
-## On this page
-
-- set up your client
-- send direct messages
-- send template messages
-- create templates with bearer auth
-- production tips
-
-## What you will need
-
-- your wa-send API key
-- your API base URL
-- a destination phone number in E.164 format
-
-## Set up your client
+## Client helper
 
 ```js
-const API_BASE_URL = process.env.WASEND_BASE_URL || 'https://api.wa-send.dev'
-const API_KEY = process.env.WASEND_API_KEY
+import crypto from 'node:crypto'
 
-async function sendRequest(path, body) {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+const BASE_URL = process.env.WASEND_BASE_URL || 'http://localhost:8080'
+const HMAC_SECRET = process.env.HMAC_SECRET
+
+function sign(body) {
+  return crypto.createHmac('sha256', HMAC_SECRET).update(body).digest('hex')
+}
+
+async function post(path, payload, headers = {}) {
+  const body = JSON.stringify(payload)
+  const response = await fetch(`${BASE_URL}${path}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-api-key': API_KEY,
+      'X-Signature': sign(body),
+      ...headers,
     },
-    body: JSON.stringify(body),
+    body,
   })
 
   const data = await response.json()
+  if (!response.ok) throw new Error(data.error || 'Request failed')
+  return data
+}
 
-  if (!response.ok) {
-    throw new Error(data.error || 'Request failed')
-  }
+async function get(path) {
+  const response = await fetch(`${BASE_URL}${path}`, {
+    headers: {
+      'X-Signature': sign(''),
+    },
+  })
 
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.error || 'Request failed')
   return data
 }
 ```
 
-## Send a direct message
+## Send one OTP
 
 ```js
-async function sendOtp() {
-  const result = await sendRequest('/api/messages', {
-    to: '+23276123456',
-    message: 'Your verification code is 483920. It expires in 5 minutes. Do not share this code.',
-  })
-
-  console.log(result)
-}
-
-sendOtp().catch(console.error)
-```
-
-## Send with a template
-
-Templates are the recommended option for recurring product flows.
-
-```js
-async function sendTemplateMessage() {
-  const result = await sendRequest('/api/messages', {
-    to: '+23276123456',
-    templateId: 'template-verification-id',
+const result = await post(
+  '/send',
+  {
+    phone: '15551234567',
+    message: 'Your code is 483920',
+    templateId: 'otp_code',
     templateArgs: {
-      otp: '483920',
-      expires: '5',
+      code: '483920',
     },
-  })
+  },
+  {
+    'Idempotency-Key': 'login-user_123-challenge_456',
+  },
+)
 
-  console.log(result)
-}
-
-sendTemplateMessage().catch(console.error)
+console.log(result.message_id)
 ```
 
-## Create a template
-
-Template management uses a bearer token instead of an API key.
+## Send a batch
 
 ```js
-async function createTemplate(jwt) {
-  const response = await fetch(`${API_BASE_URL}/api/templates`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${jwt}`,
+const result = await post('/send/batch', {
+  messages: [
+    {
+      phone: '15551234567',
+      message: 'Your code is 483920',
+      idempotencyKey: 'signup-user_123-challenge_456',
     },
-    body: JSON.stringify({
-      name: 'Order Update',
-      template_type: 'custom',
-      message_template: 'Hi {{customer_name}}, your order {{order_id}} is on the way.',
-      otp_length: 6,
-      expires_in: 300,
-    }),
-  })
+    {
+      phone: '15557654321',
+      message: 'Your delivery is ready',
+      templateId: 'plain_notification',
+      idempotencyKey: 'delivery-48291-ready',
+    },
+  ],
+})
 
-  const data = await response.json()
+console.log(result.succeeded, result.failed)
+```
 
-  if (!response.ok) {
-    throw new Error(data.error || 'Could not create template')
-  }
+## Query message status
 
-  return data
-}
+```js
+const messages = await get('/messages?phone=+15551234567&limit=10')
+console.log(messages)
 ```
 
 ## Production tips
 
-- keep `WASEND_API_KEY` in environment variables, not source control
-- retry only when failures are transient
-- use templates for repeated notification flows
-- separate `test` and `live` keys by environment
-- treat `202` as queued, not final delivery confirmation
+- Keep `HMAC_SECRET` in a secrets manager.
+- Use deterministic idempotency keys for retrying workflows.
+- Treat `message_id` as Meta's ID and use `/messages` for persisted delivery state.
+- Retry only retryable network or server failures.
+- Monitor `/metrics` for throttling and queue retry signals.

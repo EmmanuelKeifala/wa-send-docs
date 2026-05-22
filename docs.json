@@ -1,13 +1,13 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "name": "wa-send Developer Docs",
+  "name": "wa-send Delivery Service",
   "theme": "luma",
   "logo": {
     "light": "/icon.png",
     "dark": "/icon.png"
   },
   "favicon": "/icon.png",
-  "description": "Premium developer docs for transactional WhatsApp messaging with wa-send.",
+  "description": "Developer and operator docs for transactional WhatsApp delivery through the Meta WhatsApp Business Cloud API.",
   "colors": {
     "primary": "#0f766e",
     "light": "#5eead4",
@@ -49,9 +49,7 @@
   },
   "contextual": {
     "display": "header",
-    "options": [
-      "copy"
-    ]
+    "options": ["copy"]
   },
   "api": {
     "playground": {
@@ -64,12 +62,7 @@
     },
     "url": "full",
     "examples": {
-      "languages": [
-        "curl",
-        "javascript",
-        "python",
-        "go"
-      ],
+      "languages": ["curl", "javascript", "python", "go"],
       "defaults": "required",
       "prefill": true,
       "autogenerate": true
@@ -82,12 +75,12 @@
         "href": "/guides/concepts"
       },
       {
-        "label": "Use Cases",
-        "href": "/guides/use-cases"
-      },
-      {
         "label": "Quickstart",
         "href": "/guides/quickstart"
+      },
+      {
+        "label": "Messaging",
+        "href": "/guides/messages"
       },
       {
         "label": "API Reference",
@@ -96,7 +89,7 @@
     ],
     "primary": {
       "type": "button",
-      "label": "Read Quickstart",
+      "label": "Send a message",
       "href": "/guides/quickstart"
     }
   },
@@ -141,37 +134,18 @@
             "pages": [
               "api-reference",
               "GET /health",
+              "GET /metrics",
               {
                 "group": "Messaging",
-                "pages": [
-                  "POST /api/messages"
-                ]
+                "pages": ["POST /send", "POST /send/batch", "POST /enqueue"]
               },
               {
-                "group": "Templates",
-                "pages": [
-                  "GET /api/templates",
-                  "POST /api/templates",
-                  "PUT /api/templates/{id}",
-                  "PUT /api/templates/{id}/set-default",
-                  "DELETE /api/templates/{id}"
-                ]
+                "group": "Status",
+                "pages": ["GET /messages", "GET /messages/{id}"]
               },
               {
-                "group": "API Keys",
-                "pages": [
-                  "GET /api/keys",
-                  "POST /api/keys",
-                  "DELETE /api/keys/{id}"
-                ]
-              },
-              {
-                "group": "Profiles",
-                "pages": [
-                  "GET /api/profiles",
-                  "PUT /api/profiles",
-                  "DELETE /api/profiles"
-                ]
+                "group": "Meta Webhooks",
+                "pages": ["GET /webhook/meta", "POST /webhook/meta"]
               }
             ]
           }

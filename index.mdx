@@ -1,90 +1,101 @@
 ---
-title: "wa-send"
-description: "Developer documentation for sending high-trust WhatsApp messages with wa-send."
+title: "wa-send Delivery Service"
+description: "Send transactional WhatsApp messages through Meta Cloud API with persistence, webhooks, queues, idempotency, and metrics."
 ---
 
-# Ship WhatsApp messaging that feels product-ready from day one
+# Production WhatsApp delivery without the fragile parts
 
-wa-send helps teams deliver verification codes, alerts, reminders, and account updates over WhatsApp with a cleaner integration surface and a more polished delivery experience.
+wa-send is a Go delivery service for business-initiated WhatsApp messages. It sends approved Meta templates, stores delivery state, receives Meta status callbacks, exposes a status API, and keeps queue workers fast without losing operational control.
 
-Whether you are replacing fragile SMS flows or adding a higher-trust notification channel, wa-send keeps the path from first API call to production rollout short and predictable.
+<CardGroup cols={2}>
+  <Card title="Official Meta Cloud API" icon="message-circle">
+    Sends through the WhatsApp Business Cloud API instead of browser sessions or QR-based clients.
+  </Card>
+  <Card title="Delivery state you can inspect" icon="database">
+    Persists internal IDs, Meta message IDs, status transitions, errors, idempotency keys, and timestamps in SQLite.
+  </Card>
+  <Card title="Retry-safe sends" icon="rotate-cw">
+    Supports idempotency keys for direct sends, batch sends, enqueue requests, SQS messages, and Pub/Sub messages.
+  </Card>
+  <Card title="Built for operations" icon="activity">
+    Exposes Prometheus metrics, structured logs, adaptive Meta throttling, and webhook-driven status updates.
+  </Card>
+</CardGroup>
 
 ## Start here
 
-- follow the [Quickstart](./guides/quickstart)
-- review [Use Cases](./guides/use-cases)
-- understand [Authentication](./guides/authentication)
-- send your first request with [Messaging](./guides/messages)
-- inspect every route in the [API Reference](./api-reference)
-
-<Card title="Start building" icon="arrow-right" href="/guides/quickstart">
-  Go from account creation to first WhatsApp message in minutes.
-</Card>
-
-## Why wa-send
-
 <CardGroup cols={2}>
-  <Card title="Built for transactional messaging" icon="message-square-text">
-    Send OTPs, alerts, reminders, and lifecycle notifications through a channel users already pay attention to.
+  <Card title="Quickstart" icon="rocket" href="/guides/quickstart">
+    Configure Meta credentials, run the service, sign a request, and send your first message.
   </Card>
-  <Card title="Simple integration model" icon="plug-zap">
-    Create an API key, send a request, and move from sandbox to production without changing how your integration works.
+  <Card title="Core concepts" icon="layers" href="/guides/concepts">
+    Understand templates, HMAC auth, queues, persistence, webhooks, and accepted-versus-delivered states.
   </Card>
-  <Card title="Templates that scale cleanly" icon="files">
-    Centralize message copy, inject dynamic values at request time, and keep your operational flows consistent.
+  <Card title="Messaging guide" icon="send" href="/guides/messages">
+    Learn `/send`, `/send/batch`, `/enqueue`, status lookup, and idempotency patterns.
   </Card>
-  <Card title="Interactive API reference" icon="square-terminal">
-    Explore the full API with live request testing directly from the docs.
-  </Card>
-</CardGroup>
-
-## Integration patterns
-
-<CardGroup cols={3}>
-  <Card title="User Registration" icon="user-plus" href="/guides/use-cases">
-    Send verification or welcome codes during signup flows.
-  </Card>
-  <Card title="Password Reset" icon="shield-alert" href="/guides/use-cases">
-    Deliver short-lived recovery codes with clearer trust signals.
-  </Card>
-  <Card title="Two-Factor Auth" icon="lock-keyhole" href="/guides/use-cases">
-    Standardize 2FA messages with templates and controlled defaults.
+  <Card title="API reference" icon="square-terminal" href="/api-reference">
+    Explore every route generated from the current service API surface.
   </Card>
 </CardGroup>
 
-## Launch checklist
+## Current capability map
 
-<CardGroup cols={2}>
-  <Card title="Create your account" icon="user-plus" href="/guides/quickstart">
-    Start with a workspace and generate your first credentials.
-  </Card>
-  <Card title="Issue an API key" icon="key-round" href="/guides/authentication">
-    Create a `test` key for development and a `live` key when you are ready to launch.
-  </Card>
-  <Card title="Send a test request" icon="send" href="/guides/messages">
-    Post a direct message request and confirm your integration path end to end.
-  </Card>
-  <Card title="Move to templates" icon="file-text" href="/guides/concepts">
-    Standardize recurring message flows with reusable templates and dynamic variables.
-  </Card>
-</CardGroup>
+| Capability | Route or Component | What it gives you |
+| --- | --- | --- |
+| Single send | `POST /send` | Immediate template send through Meta. |
+| Batch send | `POST /send/batch` | Up to 100 bounded-concurrency sends. |
+| Queue publish | `POST /enqueue` | Publish a message to GCP Pub/Sub. |
+| Queue consume | SQS and Pub/Sub workers | Background delivery with retry-aware behavior. |
+| Status lookup | `GET /messages`, `GET /messages/{id}` | Support and product visibility into delivery state. |
+| Webhooks | `GET /webhook/meta`, `POST /webhook/meta` | Meta verification and status callbacks. |
+| Metrics | `GET /metrics` | Prometheus counters and latency summary. |
 
-## What you can build
+## Delivery lifecycle
 
-- sign-up and login verification flows
-- payment, order, and delivery updates
-- recovery, security, and account alerts
-- operational notifications for internal products and tools
+```mermaid
+sequenceDiagram
+  participant Product as Product backend
+  participant Service as wa-send
+  participant Store as SQLite
+  participant Meta as Meta Cloud API
 
-## A fast path to first send
+  Product->>Service: POST /send + X-Signature + Idempotency-Key
+  Service->>Store: create pending message
+  Service->>Meta: send approved template
+  Meta-->>Service: wamid.*
+  Service->>Store: mark accepted
+  Service-->>Product: success + message_id
+  Meta-->>Service: webhook status delivered/read/failed
+  Service->>Store: update final delivery status
+  Product->>Service: GET /messages/{id}
+```
 
-1. Create an account and generate an API key.
-2. Send a direct message or a template-based request.
-3. Move into production using the same API shape.
+## Fixed templates
 
-## Developer workflow
+wa-send is intentionally opinionated about outbound business templates.
 
-1. Use bearer auth to create templates and issue keys.
-2. Use API keys for backend message sends.
-3. Treat `202 Accepted` as queued for processing.
-4. Handle `400`, `401`, `404`, and `500` responses explicitly.
+| Template | Use case | Typical content |
+| --- | --- | --- |
+| `otp_code` | Signup, login, password reset, 2FA | A short numeric code, also sent to copy-code button parameters. |
+| `login_alert` | Security notices | Brand, summary, and timestamp for account activity. |
+| `plain_notification` | Short transactional notices | A concise summary such as delivery, payment, or account update. |
+
+## Operational defaults
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `META_SEND_CONCURRENCY` | `25` | Maximum adaptive Meta concurrency. |
+| `SEND_CONCURRENCY` | `25` | Local `/send/batch` worker limit. |
+| `SQS_WORKERS` | `10` | Concurrent SQS workers. |
+| `SQS_MAX_MESSAGES` | `10` | SQS receive batch size. |
+| `PUBSUB_RECEIVE_GOROUTINES` | `4` | Pub/Sub receive goroutines. |
+| `PUBSUB_MAX_OUTSTANDING_MESSAGES` | `25` | Pub/Sub backpressure limit. |
+
+## What to read next
+
+- [Quickstart](/guides/quickstart) to run the service locally.
+- [Authentication](/guides/authentication) to sign protected requests.
+- [Messaging](/guides/messages) to send, enqueue, and inspect messages.
+- [Use Cases](/guides/use-cases) for OTP, login alert, and notification patterns.
+- [API Reference](/api-reference) for exact request and response schemas.

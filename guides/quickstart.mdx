@@ -1,116 +1,156 @@
 ---
 title: "Quickstart"
-description: "Create credentials, authenticate, and send your first WhatsApp message with wa-send."
+description: "Configure Meta credentials, run the WhatsApp delivery service, sign a request, and send your first message."
 ---
 
-This guide walks through the fastest path to a working integration.
-
-## On this page
-
-- access the dashboard
-- create an API key
-- send your first message
-- move to templates
-- next steps
-
-The backend routes used in this flow are:
-
-- `POST /api/keys`
-- `POST /api/messages`
+This guide gets the Go delivery service running locally with the same API shape used in production.
 
 ## Before you begin
 
-You will need:
+You need:
 
-- access to the wa-send website dashboard
-- an API key
-- a phone number in E.164 format
+- a Meta WhatsApp Business Cloud API access token
+- a WhatsApp phone number ID
+- approved Meta templates named `otp_code`, `login_alert`, and `plain_notification`
+- a webhook verify token you choose and configure in Meta
+- Go installed locally
 
-## 1. Access the dashboard
+## 1. Configure environment
 
-Create your account and sign in on the wa-send website.
-
-Once signed in, create or copy a bearer token from the dashboard context and create an API key for your environment.
-
-```bash
-curl -X POST https://api.wa-send.dev/api/keys \
-  -H "Authorization: Bearer <jwt>" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Local Development","environment":"test"}'
-```
-
-Store `full_key` immediately. The backend only returns it once.
-
-## 2. Send your first message
-
-Use your API key to make a request:
+Copy the example file:
 
 ```bash
-curl -X POST https://api.wa-send.dev/api/messages \
-  -H "x-api-key: YOUR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "to": "+23276123456",
-    "message": "Your verification code is 483920"
-  }'
+cp .env.example .env
 ```
 
-If the request is accepted, you will receive:
+Fill in the required values:
+
+```bash
+HMAC_SECRET=replace-with-long-random-secret
+API_PORT=8080
+
+META_ACCESS_TOKEN=replace-with-meta-access-token
+META_PHONE_NUMBER_ID=replace-with-phone-number-id
+META_WEBHOOK_VERIFY_TOKEN=replace-with-webhook-token
+
+META_TEMPLATE_OTP_CODE=otp_code
+META_TEMPLATE_LOGIN_ALERT=login_alert
+META_TEMPLATE_PLAIN_NOTIFICATION=plain_notification
+```
+
+<Note>
+  The app fails startup if any required Meta credential, webhook token, or template setting is missing.
+</Note>
+
+## 2. Run the service
+
+```bash
+go test ./...
+go build -o wa-client .
+./wa-client
+```
+
+Smoke test the service:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected response:
 
 ```json
 {
-  "id": "queue-message-id",
-  "status": "queued",
-  "timestamp": "2026-03-28T12:00:00.000Z"
+  "status": "ok",
+  "connected": true,
+  "phone": "1234567890"
 }
 ```
 
-If you receive `202 Accepted`, the message was accepted and queued for processing.
+## 3. Sign your first request
 
-## 3. Use a template
-
-Once you have a template ID, you can send dynamic content without rebuilding message copy on every request:
+Protected routes use `X-Signature`, an HMAC-SHA256 signature of the raw request body.
 
 ```bash
-curl -X POST https://api.wa-send.dev/api/messages \
-  -H "x-api-key: YOUR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "to": "+23276123456",
-    "templateId": "template-uuid",
-    "templateArgs": {
-      "otp": "483920",
-      "expires": "5"
-    }
-  }'
+BODY='{"phone":"15551234567","message":"Your code is 123456"}'
+SECRET='replace-with-long-random-secret'
+SIGNATURE=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')
 ```
 
-Recommended template body:
+## 4. Send your first WhatsApp message
+
+```bash
+curl -X POST http://localhost:8080/send \
+  -H "Content-Type: application/json" \
+  -H "X-Signature: $SIGNATURE" \
+  -H "Idempotency-Key: quickstart-15551234567-123456" \
+  -d "$BODY"
+```
+
+Successful response:
+
+```json
+{
+  "success": true,
+  "message_id": "wamid.HBg...",
+  "status": "succeeded"
+}
+```
+
+The service also persists an internal message record. Use the status endpoints when you need support or product visibility.
+
+## 5. Configure Meta webhooks
+
+In Meta Business Manager, set the callback URL to:
 
 ```text
-Your verification code is {{otp}}. It expires in {{expires}} minutes. Do not share this code.
+https://your-public-domain.example/webhook/meta
 ```
 
-## 4. Explore interactively
+Set the verify token to the same value as `META_WEBHOOK_VERIFY_TOKEN`.
 
-Use the `API Reference` tab to:
+Meta will call:
 
-- inspect request and response schemas
-- test endpoints live from the docs
-- try bearer token and API key auth flows
+```http
+GET /webhook/meta?hub.mode=subscribe&hub.verify_token=<token>&hub.challenge=<challenge>
+```
 
-## Common errors
+When the token matches, wa-send returns the raw challenge and Meta enables the subscription.
 
-| Status | Meaning |
-| --- | --- |
-| `400` | your request body is invalid |
-| `401` | your API key or bearer token is missing or invalid |
-| `404` | the referenced template was not found |
-| `500` | the backend could not complete the request |
+## 6. Check delivery status
+
+For `GET` requests, sign an empty body:
+
+```bash
+SIGNATURE=$(printf '' | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')
+```
+
+List recent messages for a phone number:
+
+```bash
+curl 'http://localhost:8080/messages?phone=+15551234567&limit=10' \
+  -H "X-Signature: $SIGNATURE"
+```
+
+Fetch a single message:
+
+```bash
+curl http://localhost:8080/messages/msg_abc123 \
+  -H "X-Signature: $SIGNATURE"
+```
+
+Statuses begin as `pending` or `accepted`, then Meta webhooks can move them to `sent`, `delivered`, `read`, or `failed`.
+
+## 7. Explore metrics
+
+```bash
+curl http://localhost:8080/metrics
+```
+
+You will see counters for sends, failures, queue events, webhook statuses, and Meta request latency.
 
 ## Next steps
 
-- review production-ready flows in [Use Cases](./use-cases)
-- continue with [Authentication](./authentication)
-- learn how message submission works in [Messaging](./messages)
-- review the full [API Reference](../api-reference)
+- Read [Concepts](/guides/concepts) for the architecture model.
+- Read [Authentication](/guides/authentication) for HMAC signing details.
+- Read [Messaging](/guides/messages) for batch sends, queues, status lookup, and idempotency.
+- Open the [API Reference](/api-reference) for complete schemas.

@@ -1,259 +1,203 @@
 ---
 title: "Messaging"
-description: "Send direct or template-based WhatsApp messages through the waotp backend."
+description: "Send, enqueue, inspect, and operate WhatsApp messages through wa-send."
 ---
 
-The core integration route is `POST /api/messages`.
+The core message routes are `POST /send`, `POST /send/batch`, `POST /enqueue`, `GET /messages`, and `GET /messages/{id}`.
 
-It accepts two payload modes:
+## Single send
 
-- direct text messages with `message`
-- template-based messages with `templateId` and `templateArgs`
-
-## On this page
-
-- authentication
-- request body parameters
-- direct message examples
-- template examples
-- template management routes
-- error codes
-- best practices
-
-For most teams, the integration flow is:
-
-1. Create an API key with `POST /api/keys`.
-2. Create reusable templates with `POST /api/templates` if needed.
-3. Send messages with `POST /api/messages`.
-
-## Authentication
-
-`POST /api/messages` supports either:
-
-- `x-api-key: <api-key>`
-- `Authorization: Bearer <jwt>`
-
-API keys are the better option for backend-to-backend production integrations.
-
-## Request body parameters
-
-| Field | Type | Required | Details |
-| --- | --- | --- | --- |
-| `to` | string | Yes | E.164-like number matching `^\+?[1-9]\d{1,14}$` |
-| `message` | string | Conditionally | Use for direct sends only |
-| `templateId` | string | Conditionally | Use for template sends only |
-| `templateArgs` | object | Conditionally | Required when `templateId` is provided |
-
-Rules enforced by the backend:
-
-- `to` must be between 10 and 15 characters and match the phone regex
-- send `message` or `templateId`, but never both
-- when `templateId` is present, `templateArgs` must also be present
-
-## Send a direct message
-
-```bash
-curl -X POST https://api.wa-send.dev/api/messages \
-  -H "x-api-key: YOUR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "to": "+23276123456",
-    "message": "Your verification code is 483920"
-  }'
-```
-
-Successful requests return `202 Accepted`:
+`POST /send` sends one message immediately through the Meta WhatsApp Business Cloud API.
 
 ```json
 {
-  "id": "queue-message-id",
-  "status": "queued",
-  "timestamp": "2026-03-28T12:00:00.000Z"
+  "phone": "15551234567",
+  "message": "Your code is 123456"
 }
 ```
 
-## Direct message examples
-
-### OTP message
+Use `to` instead of `phone` if that is more natural for your upstream system:
 
 ```json
 {
-  "to": "+23276123456",
-  "message": "Your verification code is 483920. It expires in 5 minutes. Do not share this code."
+  "to": "+15551234567",
+  "message": "Your delivery is ready"
 }
 ```
 
-### Security alert
+Successful response:
 
 ```json
 {
-  "to": "+23276123456",
-  "message": "We detected a new sign-in to your account. If this was not you, reset your password now."
+  "success": true,
+  "message_id": "wamid.HBg...",
+  "status": "succeeded"
 }
 ```
 
-## Send with a template
+## Explicit template selection
 
-Templates let you centralize message copy and inject dynamic values at request time.
-
-```bash
-curl -X POST https://api.wa-send.dev/api/messages \
-  -H "x-api-key: YOUR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "to": "+23276123456",
-    "templateId": "template-uuid",
-    "templateArgs": {
-      "otp": "483920",
-      "expires": "5"
-    }
-  }'
-```
-
-If the stored template contains:
-
-```text
-Your verification code is {{otp}}. Valid for {{expires}} minutes.
-```
-
-wa-send will resolve it into the final message before queueing delivery.
-
-## Template examples
-
-### Verification template
-
-```text
-Your verification code is {{otp}}. Valid for {{expires}} minutes. Do not share this code.
-```
-
-### Order update template
-
-```text
-Hi {{customer_name}}, your order {{order_id}} is now out for delivery.
-```
-
-## Template placeholders
-
-Templates are stored with placeholders like `{{otp}}` or `{{expires}}`.
-
-At send time, the backend replaces every matching placeholder with the value from `templateArgs`.
-
-If the template does not exist for the authenticated account, the API returns `404 Template not found`.
-
-## Template management routes
-
-| Route | Purpose |
-| --- | --- |
-| `GET /api/templates` | List your templates |
-| `POST /api/templates` | Create a template |
-| `PUT /api/templates/{id}` | Update a template |
-| `PUT /api/templates/{id}/set-default` | Mark a template as default |
-| `DELETE /api/templates/{id}` | Delete a template |
-
-## Create a template
-
-The request body supports these fields:
-
-| Field | Type | Required | Details |
-| --- | --- | --- | --- |
-| `name` | string | Yes | 1 to 100 characters |
-| `template_type` | string | Yes | `otp`, `verification`, `custom`, `login`, `password_reset`, or `transaction` |
-| `message_template` | string | Yes | 1 to 1000 characters |
-| `otp_length` | integer | No | 4 to 8, default `6` |
-| `expires_in` | integer | No | 60 to 3600 seconds, default `300` |
-| `is_default` | boolean | No | Whether the template should be default |
-
-```bash
-curl -X POST https://api.wa-send.dev/api/templates \
-  -H "Authorization: Bearer <jwt>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Default Verification",
-    "template_type": "verification",
-    "message_template": "Your verification code is {{otp}}. Valid for {{expires}} minutes.",
-    "otp_length": 6,
-    "expires_in": 300
-  }'
-```
-
-## List templates
-
-```bash
-curl https://api.wa-send.dev/api/templates \
-  -H "Authorization: Bearer <jwt>"
-```
-
-## Update a template
-
-```bash
-curl -X PUT https://api.wa-send.dev/api/templates/<template-id> \
-  -H "Authorization: Bearer <jwt>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Default Verification",
-    "template_type": "verification",
-    "message_template": "Your login code is {{otp}}",
-    "otp_length": 6,
-    "expires_in": 300,
-    "is_default": true
-  }'
-```
-
-## Set a default template
-
-```bash
-curl -X PUT https://api.wa-send.dev/api/templates/<template-id>/set-default \
-  -H "Authorization: Bearer <jwt>"
-```
-
-## Delete a template
-
-```bash
-curl -X DELETE https://api.wa-send.dev/api/templates/<template-id> \
-  -H "Authorization: Bearer <jwt>"
-```
-
-## Common error codes
-
-The backend returns machine-readable errors in this shape:
+wa-send can infer a template, but production systems can also pass `templateId` and `templateArgs`.
 
 ```json
 {
-  "code": "VALIDATION_ERROR",
-  "error": "Invalid phone number format",
-  "details": [
+  "phone": "15551234567",
+  "message": "Your code is 123456",
+  "templateId": "otp_code",
+  "templateArgs": {
+    "code": "123456",
+    "brand": "Wa OTP"
+  }
+}
+```
+
+Supported template IDs are `otp_code`, `login_alert`, and `plain_notification` unless you change the corresponding environment variables.
+
+## Batch send
+
+`POST /send/batch` accepts up to 100 messages.
+
+```json
+{
+  "messages": [
     {
-      "field": "to",
-      "message": "Invalid phone number format"
+      "phone": "15551234567",
+      "message": "Your code is 123456",
+      "idempotencyKey": "signup-15551234567-123456"
+    },
+    {
+      "phone": "15557654321",
+      "message": "New login detected",
+      "templateId": "login_alert"
     }
   ]
 }
 ```
 
-For non-validation failures, the API returns `code` and `error` without `details`.
+Response includes per-message outcomes:
 
-| Canonical code | Status | When it happens | Actual backend message |
-| --- | --- | --- | --- |
-| `VALIDATION_ERROR` | `400` | Invalid message or template body | `Provide either "message" or "templateId", but not both` |
-| `AUTH_REQUIRED` | `401` | Missing API key and missing bearer token | `Authentication required. Please provide x-api-key header or Bearer token.` |
-| `INVALID_API_KEY` | `401` | API key does not match a stored credential | `Invalid API Key` |
-| `API_KEY_INACTIVE` | `401` | API key exists but is inactive | `API Key is inactive` |
-| `INVALID_TOKEN` | `401` | Bearer token is invalid or expired | `Invalid or expired token. Please login again.` |
-| `USER_NOT_FOUND` | `401` | Bearer token is valid but no matching profile exists | `User not found. Please login again.` |
-| `TEMPLATE_NOT_FOUND` | `404` | Template ID does not exist for the current account | `Template not found` |
-| `TEMPLATE_RESOLUTION_FAILED` | `500` | Template lookup or interpolation failed | `Failed to resolve template` |
-| `INTERNAL_SERVER_ERROR` | `500` | Queueing or route-level processing failed | `Internal server error` |
+```json
+{
+  "total": 2,
+  "succeeded": 2,
+  "failed": 0,
+  "results": [
+    {
+      "phone": "15551234567",
+      "success": true,
+      "message_id": "wamid.1",
+      "status": "succeeded"
+    }
+  ],
+  "duration_ms": 184
+}
+```
+
+## Enqueue for Pub/Sub
+
+`POST /enqueue` publishes a message to GCP Pub/Sub instead of sending immediately.
+
+```json
+{
+  "phone": "15551234567",
+  "message": "Your delivery is ready",
+  "templateId": "plain_notification",
+  "idempotencyKey": "delivery-48291-ready"
+}
+```
+
+This route requires `QUEUE_BACKEND=gcp-pubsub`, `PUBSUB_PROJECT_ID`, and `PUBSUB_TOPIC`.
+
+## Queue payloads
+
+SQS and Pub/Sub consumers accept the same JSON shape:
+
+```json
+{
+  "phone": "15551234567",
+  "message": "Your code is 123456",
+  "templateId": "otp_code",
+  "templateArgs": {
+    "code": "123456"
+  },
+  "idempotencyKey": "login-15551234567-123456"
+}
+```
+
+## Idempotency
+
+Use stable keys for any flow that might retry.
+
+| Flow | Key Location |
+| --- | --- |
+| `POST /send` | `Idempotency-Key` header. |
+| `POST /send/batch` | `idempotencyKey` per message. |
+| `POST /enqueue` | `idempotencyKey` body field. |
+| SQS/Pub/Sub | `idempotencyKey` queued payload field. |
+
+Good keys include the product action and challenge or version identifier:
+
+```text
+login:user_123:challenge_456
+password-reset:user_123:challenge_789
+order:ord_48291:status:ready
+```
+
+## Status lookup
+
+List by phone:
+
+```bash
+curl 'http://localhost:8080/messages?phone=+15551234567&limit=10' \
+  -H "X-Signature: <signature-of-empty-body>"
+```
+
+Fetch by internal ID:
+
+```bash
+curl http://localhost:8080/messages/msg_abc123 \
+  -H "X-Signature: <signature-of-empty-body>"
+```
+
+Status response:
+
+```json
+{
+  "internal_id": "msg_abc123",
+  "meta_id": "wamid.HBg...",
+  "phone": "15551234567",
+  "template": "otp_code",
+  "status": "delivered",
+  "error_code": "",
+  "error_message": "",
+  "created_at": "2026-05-22T10:00:00Z",
+  "updated_at": "2026-05-22T10:03:00Z"
+}
+```
+
+## Status values
+
+| Status | Source | Meaning |
+| --- | --- | --- |
+| `pending` | SQLite persistence | Message record created before Meta send. |
+| `accepted` | Meta send response | Meta returned a `wamid.*`. |
+| `failed` | Meta send or webhook | Send failed or Meta reported failure. |
+| `sent` | Meta webhook | Message was sent by WhatsApp. |
+| `delivered` | Meta webhook | Message reached the recipient device. |
+| `read` | Meta webhook | Recipient read the message. |
+
+## Validation rules
+
+- `phone` or `to` is required.
+- Phone numbers are normalized by stripping `+` and must be 10 to 15 digits.
+- `message` is required.
+- Batch requests must contain between 1 and 100 messages.
+- `limit` on `GET /messages` must be between 1 and 100.
 
 ## Best practices
 
-- use templates for repeated flows like signup, recovery, and 2FA
-- include explicit expiry windows in OTP-style messages
-- never send both `message` and `templateId`
-- treat `202` as acceptance into the queue, not guaranteed final delivery
-- handle `401` and `404` separately so auth issues and missing templates are easy to diagnose
-
-## Delivery model
-
-wa-send acknowledges accepted messages quickly and processes delivery asynchronously.
-
-For a field-by-field API breakdown, see the [API Reference](../api-reference).
+- Always send idempotency keys from retrying systems.
+- Use explicit `templateId` for production flows where copy must not drift.
+- Treat send success as accepted by Meta, not final delivery.
+- Use status lookup or your own webhook-driven workflows for final delivery state.
+- Monitor `/metrics` for retry, failure, and throttle signals.

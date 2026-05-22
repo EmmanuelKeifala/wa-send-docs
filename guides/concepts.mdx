@@ -1,115 +1,119 @@
 ---
 title: "Concepts"
-description: "Understand the core concepts behind authentication, templates, environments, and message delivery in wa-send."
+description: "Understand the WhatsApp delivery service model: templates, HMAC auth, persistence, webhooks, queues, metrics, and throttling."
 ---
 
-wa-send is intentionally simple, but a few core concepts make the platform easier to use well.
+wa-send is a delivery service, not a dashboard API. Your backend signs requests, wa-send sends approved Meta templates, and Meta webhooks update delivery state.
 
-## On this page
+## Mental model
 
-- account model
-- auth model
-- direct messages vs templates
-- environments
-- accepted vs delivered
-- practical integration pattern
+```mermaid
+flowchart LR
+  Product[Product backend] -->|signed send request| Service[wa-send]
+  Service --> Store[(SQLite)]
+  Service --> Meta[Meta Cloud API]
+  Meta -->|status callback| Service
+  Service --> Metrics[Prometheus metrics]
+```
 
-## How to read the API reference
+## Approved templates only
 
-The fastest way to move through wa-send is to map each concept to the exact endpoint that implements it.
+Meta requires business-initiated WhatsApp conversations to use approved templates. wa-send is therefore intentionally constrained to three fixed template families.
 
-- API key creation -> `POST /api/keys`
-- template management -> `GET /api/templates`, `POST /api/templates`, `PUT /api/templates/{id}`
-- message sending -> `POST /api/messages`
+| Template | Use it for | What wa-send supplies |
+| --- | --- | --- |
+| `otp_code` | OTP, signup, login, password reset, 2FA | The code in body and copy-code button parameters. |
+| `login_alert` | Security and sign-in alerts | Brand, summary, and timestamp. |
+| `plain_notification` | Short product notifications | The message summary. |
 
-Once you understand the concepts on this page, move directly into the matching endpoint pages in the [API Reference](../api-reference).
+You can let the service infer the template from message copy or pass `templateId` explicitly.
 
-## The account model
+## Protected integration routes
 
-Your account is where you manage the resources that shape your integration:
+Protected routes use HMAC instead of API keys or JWTs.
 
-- API keys for authenticated server requests
-- templates for reusable message content
-- profile settings for account-level configuration
+| Route | Purpose |
+| --- | --- |
+| `POST /send` | Send one message now. |
+| `POST /send/batch` | Send up to 100 messages with bounded concurrency. |
+| `POST /enqueue` | Publish one message to Pub/Sub. |
+| `GET /messages` | List message status records by phone. |
+| `GET /messages/{id}` | Fetch one message status record. |
 
-## Two authentication models
-
-wa-send uses two kinds of credentials:
-
-- `Authorization: Bearer <jwt>` for signed-in, account-scoped actions
-- `x-api-key: <api-key>` for server-side message submission
-
-In practice, teams usually sign in once to create templates and keys, then use API keys in production systems.
-
-Relevant endpoints:
-
-- `POST /api/keys`
-
-## Direct messages vs templates
-
-You can send messages in two ways:
-
-- direct messages when the copy is assembled in your application
-- templates when the message structure should be reusable and centrally managed
-
-Direct messages are useful for simple flows. Templates are better when you want consistency across products, teams, or environments.
-
-Recommended default:
-
-- use templates for recurring product flows
-- use direct messages for one-off or early-stage internal integrations
-
-Relevant endpoints:
-
-- `POST /api/messages`
-- `GET /api/templates`
-- `POST /api/templates`
-
-## Environments
-
-API keys are created in one of two environments:
-
-- `test`
-- `live`
-
-This makes it easier to separate development traffic from production traffic while keeping the request format the same.
-
-Relevant endpoint:
-
-- `POST /api/keys`
+The signature is computed over the raw request body. For `GET` requests, sign an empty body.
 
 ## Accepted vs delivered
 
-When wa-send returns a successful response for a message request, it is confirming that the platform accepted the request.
+There are two separate confirmations.
 
-That means:
+| Stage | Source | Meaning |
+| --- | --- | --- |
+| `accepted` | Meta send response | Meta accepted the outbound send and returned a `wamid.*`. |
+| `sent`, `delivered`, `read`, `failed` | Meta webhook | Meta later reported delivery lifecycle progress. |
 
-- the payload was valid
-- authentication passed
-- the message entered the platform for processing
+Your product should treat the send response as acceptance, then use the status API or your own webhook-driven workflows for final delivery state.
 
-For most developers, this is the right contract: your application can continue without waiting on the full delivery lifecycle.
+## Persistence
 
-Relevant endpoint:
+Every direct or queued send writes to SQLite through the persistent sender.
 
-- `POST /api/messages`
+| Stored Field | Why it exists |
+| --- | --- |
+| Internal ID | Stable ID for your support and status API workflows. |
+| Meta message ID | Connects outbound sends to Meta webhook callbacks. |
+| Phone and template | Lets you audit what was sent to whom. |
+| Status and errors | Shows the latest known delivery state. |
+| Idempotency key | Links retries and duplicate attempts. |
+| Timestamps | Supports operational timelines and support investigations. |
 
-## A practical integration pattern
+## Idempotency
 
-Most teams follow this sequence:
+Idempotency protects retries from becoming duplicate WhatsApp sends.
 
-1. create an account
-2. create a `test` API key
-3. send direct messages to validate the flow
-4. move common copy into templates
-5. switch to a `live` key when ready to launch
+| Flow | Key location |
+| --- | --- |
+| Single send | `Idempotency-Key` header. |
+| Batch send | `idempotencyKey` inside each message. |
+| Pub/Sub and SQS | `idempotencyKey` inside queued payload. |
+| Enqueue | `idempotencyKey` inside request body. |
 
-This is the same pattern used by the nicer published docs site, but here it stays aligned to the real backend routes and request validation rules.
+Current idempotency storage is in memory. It is useful for single-instance retry protection and should be made durable before horizontally scaling senders.
+
+## Queues
+
+wa-send can handle both immediate HTTP sends and background workers.
+
+| Backend | Role |
+| --- | --- |
+| SQS | Consumes queued JSON payloads and sends them through Meta. |
+| GCP Pub/Sub | Publishes from `/enqueue` and consumes from a configured subscription. |
+
+Queue workers classify Meta errors. Retryable failures are left for redelivery, permanent failures are dropped after recording, and duplicate idempotency keys are acknowledged or deleted.
+
+## Metrics and logs
+
+`GET /metrics` exposes Prometheus text metrics for:
+
+- send attempts, successes, and failures
+- Meta request latency
+- queue message outcomes
+- webhook delivery statuses
+
+Logs use structured key-value style such as:
+
+```text
+event=send_message status=success phone=15551234567 template=otp_code meta_id=wamid.HBg...
+```
+
+## Adaptive throttling
+
+`META_SEND_CONCURRENCY` is the maximum send ceiling. The service automatically lowers current concurrency when Meta reports rate limiting and gradually recovers after successful sends.
+
+This keeps queue workers responsive while still respecting Meta pressure signals.
 
 ## Read next
 
-- start with [Quickstart](./quickstart)
-- review common [Use Cases](./use-cases)
-- review [Authentication](./authentication)
-- send requests with [Messaging](./messages)
-- open the [API Reference](../api-reference) and test the matching endpoints live
+- [Quickstart](/guides/quickstart)
+- [Authentication](/guides/authentication)
+- [Messaging](/guides/messages)
+- [API Reference](/api-reference)
